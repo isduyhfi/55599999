@@ -1,0 +1,79 @@
+workflows:
+  ios-simulator-validation:
+    name: Youjin Mahjong AI - Simulator Build and Tests
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+      - name: Validate and generate project
+        script: |
+          set -euo pipefail
+          python3 scripts/validate_free_project.py
+          xcodegen generate --spec "$PWD/project.yml" --project "$PWD"
+      - name: Build and test simulator
+        script: |
+          set -euo pipefail
+          DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          if [ -n "$DEVICE_ID" ]; then
+            xcodebuild test -project YoujinMahjongAI.xcodeproj -scheme YoujinMahjongAI -destination "platform=iOS Simulator,id=$DEVICE_ID" CODE_SIGNING_ALLOWED=NO
+          else
+            xcodebuild build -project YoujinMahjongAI.xcodeproj -scheme YoujinMahjongAI -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+          fi
+    artifacts:
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - /tmp/xcodebuild_logs/*.log
+
+  ios-unsigned-ipa:
+    name: Youjin Mahjong AI - Unsigned IPA for Windows Sideloading
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    inputs:
+      appBundleId:
+        description: "本次免费个人签名使用的 App Bundle ID，例如 com.yourname.youjinmahjongai"
+        type: string
+    environment:
+      xcode: latest
+      vars:
+        APP_BUNDLE_ID: ${{ inputs.appBundleId }}
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+      - name: Configure free personal-signing app ID
+        script: python3 scripts/configure_free_bundle_id.py "$APP_BUNDLE_ID"
+      - name: Validate free build has no App Group or extension entitlement
+        script: python3 scripts/validate_free_project.py
+      - name: Generate Xcode project
+        script: xcodegen generate --spec "$PWD/project.yml" --project "$PWD"
+      - name: Archive unsigned iOS app and package IPA
+        script: |
+          set -euo pipefail
+          mkdir -p build/ios/ipa
+          xcodebuild archive \
+            -project YoujinMahjongAI.xcodeproj \
+            -scheme YoujinMahjongAI \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/YoujinMahjongAI.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+          APP_PATH="$PWD/build/YoujinMahjongAI.xcarchive/Products/Applications/YoujinMahjongAI.app"
+          test -d "$APP_PATH"
+          PACKAGE_DIR="$PWD/build/ipa_payload"
+          rm -rf "$PACKAGE_DIR"
+          mkdir -p "$PACKAGE_DIR/Payload"
+          ditto "$APP_PATH" "$PACKAGE_DIR/Payload/YoujinMahjongAI.app"
+          IPA_PATH="$PWD/build/ios/ipa/YoujinMahjongAI-unsigned.ipa"
+          (cd "$PACKAGE_DIR" && /usr/bin/zip -qry "$IPA_PATH" Payload)
+          test -s "$IPA_PATH"
+          echo "Unsigned IPA packaged. It must be signed on Windows with your own Apple ID before installation."
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
